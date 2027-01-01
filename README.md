@@ -1,1 +1,1 @@
-# -Evo-redux-controller
+Evo Controller Mapper v0.2. Profile prototype. Create/select/rename/delete local profiles. Maps A/B/X/Y with per-profile saved coordinates. Analog sticks, triggers and drag editor are not implemented yet. Build with Android Studio, JDK 17, Android SDK 35, or GitHub Actions.
