@@ -2,7 +2,9 @@ package com.evo.mapper
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
+import android.content.Intent
 import android.graphics.*
+import android.os.VibrationEffect
 import android.os.Handler
 import android.os.Looper
 import android.view.*
@@ -14,9 +16,12 @@ class MapperService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private val wm by lazy { getSystemService(WindowManager::class.java) }
     private lateinit var profile: Profile
-    private var pkg = "default"
+    private var pkg = ""
+    private var inApp = false
+    private var enabled = true
+    private val state by lazy { getSharedPreferences("state", MODE_PRIVATE) }
     private var editor: View? = null
-    private var fab: View? = null
+    private var fab: LinearLayout? = null
 
     private val keys = HashSet<String>()
     private val axes = HashSet<String>()
@@ -31,10 +36,52 @@ class MapperService : AccessibilityService() {
     private var noise = 0f
 
     override fun onServiceConnected() {
-        profile = Profile(pkg, this)
-        fab = Button(this).apply { text = "🎮"; alpha = 0.5f; setOnClickListener { openEditor() } }
-        wm.addView(fab, params(140, 140).apply { gravity = Gravity.TOP or Gravity.START; x = 20; y = 20 })
-        listenSticks()
+        profile = Profile("Общий", this)
+        addPanel(); listenSticks()
+    }
+
+    private fun load(name: String) { profile = Profile(name, this); release(); listenSticks() }
+
+    private fun addPanel() {
+        val bar = LinearLayout(this).apply { setBackgroundColor(0xF0000000.toInt()) }
+        val lp = params(-2, -2).apply { gravity = Gravity.TOP or Gravity.START; x = state.getInt("x", 40); y = state.getInt("y", 0) }
+        var size = state.getFloat("size", 12f)
+        fun item(t: String, act: (Button) -> Unit) = Button(this).apply {
+            text = t; textSize = size; setTextColor(0xFFFF3B3B.toInt()); background = null
+            minWidth = 0; minimumWidth = 0; isAllCaps = false
+            setOnClickListener { act(this) }
+            bar.addView(this)
+        }
+        fun resize(d: Float) {
+            size = (size + d).coerceIn(9f, 20f); state.edit().putFloat("size", size).apply()
+            for (i in 0 until bar.childCount) (bar.getChildAt(i) as Button).textSize = size
+        }
+        val handle = item("🎮 ⠿") { for (i in 1 until bar.childCount) bar.getChildAt(i).visibility = View.VISIBLE }
+        var sx = 0f; var sy = 0f; var moved = false
+        handle.setOnTouchListener { v, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) { sx = e.rawX - lp.x; sy = e.rawY - lp.y; moved = false }
+            if (e.action == MotionEvent.ACTION_MOVE && hypot(e.rawX - sx - lp.x, e.rawY - sy - lp.y) > 12) moved = true
+            if (moved) { lp.x = (e.rawX - sx).toInt(); lp.y = (e.rawY - sy).toInt(); wm.updateViewLayout(bar, lp) }
+            if (e.action == MotionEvent.ACTION_UP) {
+                if (moved) state.edit().putInt("x", lp.x).putInt("y", lp.y).apply() else v.performClick()
+            }
+            true
+        }
+        item("Вкл") { enabled = !enabled; it.text = if (enabled) "Вкл" else "Выкл"; release(); listenSticks() }
+        item("Профиль") {
+            val names = (getSharedPreferences("profiles", MODE_PRIVATE).all.keys + "Общий").sorted()
+            val n = names[(names.indexOf(profile.name) + 1) % names.size]
+            state.edit().putString("app:$pkg", n).apply(); load(n); it.text = n
+        }
+        item("✎") { openEditor() }
+        item("A−") { resize(-1f) }
+        item("A+") { resize(1f) }
+        item("◐") { bar.alpha = if (bar.alpha > 0.5f) bar.alpha - 0.25f else 1f }
+        item("⚙") { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        item("▲") { for (i in 1 until bar.childCount) bar.getChildAt(i).visibility = View.GONE }
+        fab = bar
+        wm.addView(bar, lp)
+        bar.translationY = -100f; bar.animate().translationY(0f).setDuration(250)
     }
 
     private fun params(w: Int, h: Int) = WindowManager.LayoutParams(w, h,
@@ -49,27 +96,37 @@ class MapperService : AccessibilityService() {
     // Joystick events are consumed by us, so take them only when needed.
     private fun listenSticks() {
         val info = serviceInfo ?: return
-        info.motionEventSources = if (editor != null || profile.binds.isNotEmpty()) InputDevice.SOURCE_JOYSTICK else 0
+        info.motionEventSources = if (!inApp && (editor != null || enabled && profile.binds.isNotEmpty())) InputDevice.SOURCE_JOYSTICK else 0
         serviceInfo = info
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         val p = e.packageName?.toString() ?: return
-        if (editor != null || p == pkg || p == packageName || packageManager.getLaunchIntentForPackage(p) == null) return
-        pkg = p; profile = Profile(p, this)
-        release(); listenSticks()
+        if (p == packageName) {
+            if (e.className?.toString() == MainActivity::class.java.name) { inApp = true; closeEditor() }
+            return
+        }
+        if (editor != null || packageManager.getLaunchIntentForPackage(p) == null || (p == pkg && !inApp)) return
+        pkg = p; inApp = false
+        load(state.getString("app:$p", null) ?: "Общий")
+        (fab?.getChildAt(2) as? Button)?.text = profile.name
     }
 
     private fun release() { keys.clear(); axes.clear(); taps.clear(); ls = PointF(); rs = PointF(); kick() }
 
     override fun onKeyEvent(e: KeyEvent): Boolean {
         if (!e.isFromSource(InputDevice.SOURCE_GAMEPAD)) return false
+        if (inApp || !enabled && editor == null) return false
         val n = KeyEvent.keyCodeToString(e.keyCode).removePrefix("KEYCODE_").removePrefix("BUTTON_").removePrefix("DPAD_")
         val name = when (n) { "L2" -> "LT"; "R2" -> "RT"; "THUMBL" -> "L3"; "THUMBR" -> "R3"; else -> n }
         if (editor != null) { if (e.action == KeyEvent.ACTION_DOWN) add(name); return true }
         if (e.action == KeyEvent.ACTION_UP) { val had = keys.remove(name); kick(); return had }
         if (name !in profile.binds) return false
-        if (keys.add(name)) { taps.add(name); kick() }
+        if (keys.add(name)) {
+            taps.add(name); kick()
+            if (profile.vibrate) e.device?.vibratorManager?.defaultVibrator?.takeIf { it.hasVibrator() }
+                ?.vibrate(VibrationEffect.createOneShot(25, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
         return true
     }
 
@@ -108,7 +165,7 @@ class MapperService : AccessibilityService() {
         val want = LinkedHashMap<String, PointF>()
         if (editor == null) {
             (keys + axes + taps).forEach { n -> profile.binds[n]?.let { want[n] = PointF(it.x, it.y) } }
-            profile.binds["LS"]?.let { b -> if (ls.length() > 0) want["LS"] = PointF(b.x + ls.x * b.r, b.y + ls.y * b.r) }
+            profile.binds["LS"]?.let { b -> if (ls.length() > 0) want["LS"] = PointF(b.x + (ls.x * profile.gain).coerceIn(-1f, 1f) * b.r, b.y + (ls.y * profile.gain).coerceIn(-1f, 1f) * b.r) }
             val b = profile.binds["RS"]
             if (b != null && rs.length() > 0) {
                 val c = camera
@@ -162,7 +219,8 @@ class MapperService : AccessibilityService() {
             override fun onDraw(c: Canvas) {
                 c.drawColor(0x88101820.toInt())
                 profile.binds.forEach { (n, b) ->
-                    paint.color = if (n == selected) 0xCC1A9FFF.toInt() else 0x99667788.toInt()
+                    paint.color = if (n == selected) 0xCCFF2D2D.toInt() else 0x99667788.toInt()
+                    paint.alpha = (profile.alpha * 255).toInt()
                     c.drawCircle(b.x, b.y, if (n == "LS" || n == "RS") b.r else 60f, paint)
                     paint.color = Color.WHITE; c.drawText(n, b.x, b.y + 14, paint)
                 }
@@ -175,7 +233,7 @@ class MapperService : AccessibilityService() {
                 invalidate(); return true
             }
         }
-        val info = TextView(this).apply { setTextColor(Color.WHITE); text = "Нажмите кнопку или отклоните стик, затем перетащите метку. $pkg" }
+        val info = TextView(this).apply { setTextColor(Color.WHITE); text = "Нажмите кнопку или отклоните стик, затем перетащите метку. ${profile.name}" }
         val bar = LinearLayout(this)
         fun button(t: String, act: () -> Unit) = bar.addView(Button(this).apply {
             text = t
@@ -184,13 +242,19 @@ class MapperService : AccessibilityService() {
             }
         })
         fun show() { info.text = "Мёртвая зона %.2f · камера %.0f".format(profile.deadzone, profile.speed) }
-        button("Сохранить") { profile.save(); closeEditor() }
-        button("Отмена") { profile = Profile(pkg, this); closeEditor() }
+        button("Сохранить") { profile.save(); state.edit().putString("app:$pkg", profile.name).apply(); closeEditor() }
+        button("Отмена") { profile = Profile(profile.name, this); closeEditor() }
         button("Удалить") { selected?.let { profile.binds.remove(it) } }
         button("Радиус −") { selected?.let { profile.binds[it] }?.let { it.r = max(60f, it.r - 20) } }
         button("Радиус +") { selected?.let { profile.binds[it] }?.let { it.r += 20 } }
         button("Камера −") { profile.speed = max(5f, profile.speed - 5); show() }
         button("Камера +") { profile.speed += 5; show() }
+        button("Прозрачность") { profile.alpha = if (profile.alpha > 0.3f) profile.alpha - 0.2f else 1f }
+        button("Левый стик −") { profile.gain = max(0.5f, profile.gain - 0.1f); info.text = "Левый стик %.1f".format(profile.gain) }
+        button("Левый стик +") { profile.gain = min(2f, profile.gain + 0.1f); info.text = "Левый стик %.1f".format(profile.gain) }
+        button("Мёртвая зона −") { profile.deadzone = max(0.05f, profile.deadzone - 0.02f); show() }
+        button("Мёртвая зона +") { profile.deadzone = min(0.5f, profile.deadzone + 0.02f); show() }
+        button("Вибрация") { profile.vibrate = !profile.vibrate; info.text = "Вибрация: ${if (profile.vibrate) "вкл" else "выкл"}" }
         button("Калибровка") {
             calibrating = true; noise = 0f; info.text = "Отпустите стики и слегка коснитесь их (3 с)"
             main.postDelayed({ calibrating = false; profile.deadzone = (noise + 0.05f).coerceIn(0.08f, 0.4f); show() }, 3000)

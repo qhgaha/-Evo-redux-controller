@@ -1,1 +1,9 @@
-Evo Controller Mapper v0.2. Profile prototype. Create/select/rename/delete local profiles. Maps A/B/X/Y with per-profile saved coordinates. Analog sticks, triggers and drag editor are not implemented yet. Build with Android Studio, JDK 17, Android SDK 35, or GitHub Actions.
+# Evo Controller Mapper
+Android 14–16, без root. Сборка: Actions → APK → артефакт evo-apk. Локально (JDK 17, SDK 35, Gradle 8.11.1): `gradle wrapper && ./gradlew assembleDebug`.
+Gradle Wrapper не вложен: Actions создаёт его и выкладывает артефактом wrapper.
+
+Использование: включить службу, открыть игру, ✎, нажать кнопку геймпада, перетащить метку, «Сохранить». Профиль привяжется к игре.
+
+Ограничения: проект не проверен на устройствах. Режим GameSir определяется по имени и VID, переключатель режима прочитать нельзя.
+Режимы «клавиатура» и фирменные touch-режимы не поддерживаются. Кнопки Home/Share/Turbo/M могут не доходить до приложения.
+Вибрация зависит от прошивки и подключения. До 10 одновременных касаний. Античиты игр могут запрещать мапперы.

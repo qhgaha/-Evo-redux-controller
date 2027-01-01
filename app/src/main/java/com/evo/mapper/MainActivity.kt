@@ -1,231 +1,117 @@
-
 package com.evo.mapper
-
-import android.app.*
-import android.content.*
-import android.hardware.input.InputManager
-import android.net.Uri
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.hardware.usb.UsbManager
 import android.os.Bundle
+import android.os.CombinedVibration
+import android.os.VibrationEffect
 import android.provider.Settings
-import android.view.InputDevice
+import android.view.*
 import android.widget.*
+import org.json.JSONObject
 
 class MainActivity : Activity() {
+    private lateinit var status: TextView
+    private lateinit var list: Spinner
+    private val profiles by lazy { getSharedPreferences("profiles", MODE_PRIVATE) }
+    private val pressed = LinkedHashSet<String>()
+    private var axes = ""
+    private var pad: InputDevice? = null
 
-    lateinit var status: TextView
-    lateinit var spinner: Spinner
-
-    val im by lazy {
-        getSystemService(Context.INPUT_SERVICE) as InputManager
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 100, 40, 40) }
+        fun button(t: String, act: () -> Unit) = root.addView(Button(this).apply {
+            text = t; setTextColor(Color.WHITE); setBackgroundColor(0xFFB3121B.toInt())
+            setOnClickListener { act() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
+        status = TextView(this).apply { textSize = 16f; setTextColor(Color.WHITE) }
+        list = Spinner(this)
+        val name = EditText(this).apply { hint = "Имя нового профиля"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY) }
+        root.addView(status)
+        button("Включить службу управления") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        button("Проверить вибрацию") {
+            val v = pad?.vibratorManager
+            if (v == null || v.vibratorIds.isEmpty()) toast("Вибрация недоступна")
+            else v.vibrate(CombinedVibration.createParallel(VibrationEffect.createOneShot(300, 255)))
+        }
+        root.addView(list); root.addView(name)
+        button("Создать профиль") {
+            val n = name.text.toString().trim()
+            if (n.isEmpty() || profiles.contains(n)) toast("Введите новое имя")
+            else { Profile(n, this).save(); refresh() }
+        }
+        button("Удалить профиль") { list.selectedItem?.let { profiles.edit().remove(it.toString()).apply(); refresh() } }
+        button("Экспорт") { pick(Intent.ACTION_CREATE_DOCUMENT, 1) }
+        button("Импорт") { pick(Intent.ACTION_OPEN_DOCUMENT, 2) }
+        setContentView(ScrollView(this).apply { setBackgroundColor(Color.BLACK); addView(root) })
+        root.alpha = 0f; root.animate().alpha(1f).setDuration(300)
+        refresh()
     }
 
-    var ps = mutableListOf<GameProfile>()
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun refresh() {
+        list.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, profiles.all.keys.sorted())
+    }
+    private fun pick(action: String, code: Int) = startActivityForResult(
+        Intent(action).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "evo-profiles.json"), code)
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        ps = ProfileStore.all(this).toMutableList()
-
-        if (ps.isEmpty()) {
-            ps.add(ProfileStore.active(this))
-            ProfileStore.save(this, ps)
-        }
-
-        val l = LinearLayout(this).apply {
-            orientation = 1
-            setPadding(24, 32, 24, 24)
-        }
-
-        l.addView(TextView(this).apply {
-            text = "EVO CONTROLLER MAPPER 0.2"
-            textSize = 23f
-        })
-
-        status = TextView(this)
-        l.addView(status)
-
-        l.addView(TextView(this).apply {
-            text = "Active profile"
-        })
-
-        spinner = Spinner(this)
-        l.addView(spinner)
-        refresh()
-
-        spinner.onItemSelectedListener =
-            object : android.widget.AdapterView.OnItemSelectedListener {
-
-                override fun onNothingSelected(
-                    p: android.widget.AdapterView<*>?
-                ) {}
-
-                override fun onItemSelected(
-                    p: android.widget.AdapterView<*>?,
-                    v: android.view.View?,
-                    i: Int,
-                    id: Long
-                ) {
-                    ps.getOrNull(i)?.let {
-                        ProfileStore.setActive(
-                            this@MainActivity,
-                            it.name
-                        )
-                    }
-                }
-            }
-
-        l.addView(btn("Create profile") {
-            dialog("New profile", "Game name") { n ->
-                if (ps.none { it.name.equals(n, true) }) {
-                    ps.add(
-                        GameProfile(
-                            n,
-                            ProfileStore.active(this).points
-                        )
-                    )
-                    ProfileStore.setActive(this, n)
-                    save()
-                }
-            }
-        })
-
-        l.addView(btn("Rename active profile") {
-            val old = ProfileStore.activeName(this)
-
-            dialog("Rename profile", old) { n ->
-                val i = ps.indexOfFirst { it.name == old }
-
-                if (
-                    i >= 0 &&
-                    n.isNotBlank() &&
-                    ps.none { it.name.equals(n, true) }
-                ) {
-                    ps[i] = ps[i].copy(name = n)
-                    ProfileStore.setActive(this, n)
-                    save()
-                }
-            }
-        })
-
-        l.addView(btn("Delete active profile") {
-            val old = ProfileStore.activeName(this)
-
-            if (ps.size > 1) {
-                ps.removeAll { it.name == old }
-                ProfileStore.setActive(this, ps.first().name)
-                save()
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        val uri = data?.data ?: return
+        if (result != RESULT_OK) return
+        try {
+            if (code == 1) {
+                val all = JSONObject()
+                profiles.all.forEach { (k, v) -> all.put(k, JSONObject(v as String)) }
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(all.toString(2).toByteArray()) }
             } else {
-                Toast.makeText(
-                    this,
-                    "Keep at least one profile",
-                    Toast.LENGTH_SHORT
-                ).show()
+                val all = JSONObject(contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() })
+                val edit = profiles.edit()
+                all.keys().forEach { k ->
+                    val p = all.getJSONObject(k)
+                    val b = p.getJSONObject("b")
+                    b.keys().forEach { n -> b.getJSONObject(n).run { getDouble("x"); getDouble("y"); getDouble("r") } }
+                    edit.putString(k, p.toString())
+                }
+                edit.apply(); refresh()
             }
-        })
-
-        l.addView(btn("Refresh controller list") {
-            refreshDevices()
-        })
-
-        l.addView(btn("Enable Accessibility service") {
-            startActivity(
-                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            )
-        })
-
-        l.addView(btn("Allow overlay") {
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-            )
-        })
-
-        l.addView(btn("Start overlay") {
-            startService(
-                Intent(this, OverlayService::class.java)
-            )
-        })
-
-        l.addView(TextView(this).apply {
-            text = "Profiles save locally. This version maps A/B/X/Y only; drag editor, analog sticks and triggers are not implemented yet."
-        })
-
-        setContentView(
-            ScrollView(this).apply {
-                addView(l)
-            }
-        )
-
-        refreshDevices()
+            toast("Готово")
+        } catch (e: Exception) { toast("Ошибка файла: ${e.message}") }
     }
 
-    fun btn(s: String, f: () -> Unit) =
-        Button(this).apply {
-            text = s
-            setOnClickListener { f() }
+    private fun show() {
+        val d = pad ?: InputDevice.getDeviceIds().toList().mapNotNull { InputDevice.getDevice(it) }
+            .firstOrNull { it.supportsSource(InputDevice.SOURCE_GAMEPAD) }.also { pad = it }
+        if (d == null) { status.text = "Геймпад не найден. Подключите и нажмите кнопку."; return }
+        val usb = getSystemService(UsbManager::class.java).deviceList.values
+            .any { it.vendorId == d.vendorId && it.productId == d.productId }
+        val mode = when {
+            d.vendorId == 0x045E -> "Xbox (или GameSir в режиме эмуляции Xbox)"
+            d.vendorId == 0x3537 || d.name.contains("GameSir", true) -> "GameSir, Android/HID"
+            else -> "HID-геймпад"
         }
-
-    fun dialog(
-        title: String,
-        hint: String,
-        done: (String) -> Unit
-    ) {
-        val e = EditText(this).apply {
-            setText(if (title.startsWith("Rename")) hint else "")
-            if (!title.startsWith("Rename")) {
-                this.hint = hint
-            }
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(e)
-            .setPositiveButton("Save") { _, _ ->
-                val n = e.text.toString().trim()
-                if (n.isNotEmpty()) done(n)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        status.text = "${d.name}\nVID %04X PID %04X\nПодключение: %s\nРежим (по признакам): %s\nКнопки: %s\n%s"
+            .format(d.vendorId, d.productId, if (usb) "USB" else "Bluetooth / приёмник", mode, pressed.joinToString(), axes)
     }
 
-    fun refresh() {
-        spinner.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_dropdown_item,
-            ps.map { it.name }
-        )
+    override fun onResume() { super.onResume(); pad = null; show() }
 
-        spinner.setSelection(
-            ps.indexOfFirst {
-                it.name == ProfileStore.activeName(this)
-            }.coerceAtLeast(0)
-        )
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (!e.isFromSource(InputDevice.SOURCE_GAMEPAD)) return super.dispatchKeyEvent(e)
+        pad = e.device
+        val n = KeyEvent.keyCodeToString(e.keyCode).removePrefix("KEYCODE_")
+        if (e.action == KeyEvent.ACTION_DOWN) pressed.add(n) else pressed.remove(n)
+        show(); return true
     }
 
-    fun save() {
-        ProfileStore.save(this, ps)
-        refresh()
-    }
-
-    fun refreshDevices() {
-        val d = im.inputDeviceIds
-            .toList()
-            .mapNotNull { id ->
-                im.getInputDevice(id)
-                    ?.takeIf { device ->
-                        device.sources and (
-                            InputDevice.SOURCE_GAMEPAD or
-                            InputDevice.SOURCE_JOYSTICK
-                        ) != 0
-                    }
-                    ?.name
-            }
-
-        status.text = "Controllers: " +
-            d.joinToString().ifBlank {
-                "not detected — pair Xbox over Bluetooth"
-            }
+    override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
+        if (!e.isFromSource(InputDevice.SOURCE_JOYSTICK)) return super.dispatchGenericMotionEvent(e)
+        pad = e.device
+        axes = listOf(MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
+            MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_GAS,
+            MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y)
+            .joinToString("\n") { "${MotionEvent.axisToString(it)}: %.2f".format(e.getAxisValue(it)) }
+        show(); return true
     }
 }
