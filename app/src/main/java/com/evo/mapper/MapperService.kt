@@ -37,6 +37,7 @@ class MapperService : AccessibilityService() {
     private var noise = 0f
     private var selected: String? = null
     private var armed = false
+    private var wizard = false
 
     override fun onServiceConnected() {
         profile = Profile("Общий", this)
@@ -170,6 +171,8 @@ class MapperService : AccessibilityService() {
         if (hx < -0.5f) now.add("LEFT"); if (hx > 0.5f) now.add("RIGHT")
         if (hy < -0.5f) now.add("UP"); if (hy > 0.5f) now.add("DOWN")
         ls = dead(l); rs = dead(r)
+        if (profile.invertLeftY) ls.y = -ls.y
+        if (profile.invertRightY) rs.y = -rs.y
         if (editor != null) {
             now.forEach { add(it) }
             if (ls.length() > 0.5f) add("LS"); if (rs.length() > 0.5f) add("RS")
@@ -197,7 +200,7 @@ class MapperService : AccessibilityService() {
             val b = profile.binds["RS"]
             if (b != null && rs.length() > 0) {
                 val c = camera
-                val next = if (c == null) PointF(b.x, b.y) else PointF(c.x + rs.x * profile.speed, c.y + rs.y * profile.speed)
+                val next = if (c == null) PointF(b.x, b.y) else PointF(c.x + rs.x * rs.length() * profile.speed * 0.55f, c.y + rs.y * rs.length() * profile.speed * 0.55f)
                 if (hypot(next.x - b.x, next.y - b.y) <= b.r * 2) { camera = next; want["RS"] = next } else camera = null
             } else camera = null
         }
@@ -213,8 +216,8 @@ class MapperService : AccessibilityService() {
             val to = PointF(max(0f, target?.x ?: from.x), max(0f, target?.y ?: from.y))
             if (to == from) to.x += 1f
             val path = Path().apply { moveTo(max(0f, from.x), max(0f, from.y)); lineTo(to.x, to.y) }
-            val s = old?.stroke?.continueStroke(path, 0, 30, target != null)
-                ?: StrokeDescription(path, 0, 30, true)
+            val s = old?.stroke?.continueStroke(path, 0, 16, target != null)
+                ?: StrokeDescription(path, 0, 16, true)
             gesture.addStroke(s); count++
             if (target != null) next[id] = Finger(s, to)
         }
@@ -230,6 +233,7 @@ class MapperService : AccessibilityService() {
     }
 
     private fun add(name: String) {
+        if (wizard) return
         val m = resources.displayMetrics
         if (armed || name !in profile.binds) profile.binds[name] = Binding(m.widthPixels / 2f, m.heightPixels / 2f)
         armed = false; selected = name
@@ -300,8 +304,9 @@ class MapperService : AccessibilityService() {
             root.addView(panel, FrameLayout.LayoutParams(-2, -2))
             return panel
         }
-        fun show() { info.text = "%s\nЗона %.2f · камера %.0f · стик %.1f · вибро %s".format(
-            profile.name, profile.deadzone, profile.speed, profile.gain, if (profile.vibrate) "вкл" else "выкл") }
+        fun show() { info.text = "%s\nЗона %.2f · камера %.0f · стик %.1f · вибро %s\nИнверсия Y: левый %s, правый %s".format(
+            profile.name, profile.deadzone, profile.speed, profile.gain, if (profile.vibrate) "вкл" else "выкл",
+            if (profile.invertLeftY) "да" else "нет", if (profile.invertRightY) "да" else "нет") }
         fun change(act: () -> Unit): () -> Unit = { act(); show() }
         fun bind() = selected?.let { profile.binds[it] }
         floating("main", "Редактор", 60f, listOf(
@@ -323,6 +328,9 @@ class MapperService : AccessibilityService() {
             "Стик +" to change { profile.gain = min(2f, profile.gain + 0.1f) },
             "Зона −" to change { profile.deadzone = max(0.05f, profile.deadzone - 0.02f) },
             "Зона +" to change { profile.deadzone = min(0.5f, profile.deadzone + 0.02f) },
+            "Левый Y" to change { profile.invertLeftY = !profile.invertLeftY },
+            "Правый Y" to change { profile.invertRightY = !profile.invertRightY },
+            "Мастер Evo Redux" to { closeEditor(); evoWizard() },
             "Калибровка" to {
                 calibrating = true; noise = 0f; info.text = "Отпустите стики и слегка коснитесь их (3 с)"
                 main.postDelayed({ calibrating = false; profile.deadzone = (noise + 0.05f).coerceIn(0.08f, 0.4f); show() }, 3000)
@@ -375,9 +383,49 @@ class MapperService : AccessibilityService() {
         return "Найдено: ${found.keys.joinToString()}. Проверьте роли и нажмите «Сохранить»"
     }
 
+    // The user taps each real HUD button once; the gamepad layout follows console shooter conventions.
+    private fun evoWizard() {
+        val steps = listOf("LS" to "центр джойстика движения", "RS" to "пустое место справа для камеры",
+            "RT" to "огонь / удар", "LT" to "прицел", "A" to "прыжок", "B" to "присесть", "X" to "перезарядка",
+            "Y" to "подобрать / действие", "L3" to "бег", "RB" to "быстрое лечение", "LEFT" to "оружие 1",
+            "RIGHT" to "оружие 2", "SELECT" to "рюкзак", "UP" to "карта")
+        val draft = Profile("Evo Redux", this)
+        draft.invertLeftY = false; draft.invertRightY = false
+        var i = 0
+        val text = TextView(this).apply { textSize = 18f; setTextColor(Color.WHITE) }
+        fun show() { text.text = "${i + 1}/${steps.size}  Коснитесь: ${steps[i].second}  →  ${steps[i].first}" }
+        fun next() {
+            if (++i < steps.size) return show()
+            draft.save(); state.edit().putString("app:$pkg", draft.name).apply()
+            closeEditor(); choose(draft.name)
+        }
+        val root = FrameLayout(this)
+        root.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_UP) {
+                val h = root.height.toFloat()
+                val key = steps[i].first
+                draft.binds[key] = Binding(e.rawX, e.rawY, if (key == "LS") h * 0.13f else if (key == "RS") h * 0.2f else 150f)
+                next()
+            }
+            true
+        }
+        val bar = LinearLayout(this).apply {
+            setBackgroundColor(0xE0000000.toInt()); setPadding(20, 10, 20, 10)
+            addView(text)
+            addView(Button(context).apply { this.text = "Пропустить"; setOnClickListener { draft.binds.remove(steps[i].first); next() } })
+            addView(Button(context).apply { this.text = "Отмена"; setOnClickListener { closeEditor() } })
+        }
+        root.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        show()
+        editor = root; wizard = true
+        wm.addView(root, params(-1, -1))
+        fab?.visibility = View.GONE
+        release(); listenSticks()
+    }
+
     private fun closeEditor() {
         editor?.let { wm.removeView(it) }
-        editor = null; calibrating = false; fab?.visibility = View.VISIBLE
+        editor = null; calibrating = false; wizard = false; fab?.visibility = View.VISIBLE
         release(); listenSticks()
     }
 

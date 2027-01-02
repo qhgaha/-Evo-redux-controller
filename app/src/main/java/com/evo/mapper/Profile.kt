@@ -17,11 +17,14 @@ class Profile(val name: String, ctx: Context) {
     var gain = 1f
     var alpha = 0.6f
     var vibrate = false
+    var invertLeftY = false
+    var invertRightY = false
     val parent: Profile? = if ('/' in name) Profile(name.substringBefore('/'), ctx) else null
 
     init {
         parent?.let { p ->
             deadzone = p.deadzone; speed = p.speed; gain = p.gain; alpha = p.alpha; vibrate = p.vibrate
+            invertLeftY = p.invertLeftY; invertRightY = p.invertRightY
             p.binds.forEach { (k, v) -> binds[k] = v.copy() }
         }
         prefs.getString(name, null)?.let { s ->
@@ -29,6 +32,7 @@ class Profile(val name: String, ctx: Context) {
             fun num(k: String, d: Float) = j.optDouble(k, d.toDouble()).toFloat()
             deadzone = num("dz", deadzone); speed = num("speed", speed); gain = num("gain", gain); alpha = num("alpha", alpha)
             vibrate = j.optBoolean("vib", vibrate)
+            invertLeftY = j.optBoolean("invL2", invertLeftY); invertRightY = j.optBoolean("invR2", invertRightY)
             j.optJSONArray("del")?.let { a -> for (i in 0 until a.length()) binds.remove(a.getString(i)) }
             val b = j.getJSONObject("b")
             b.keys().forEach { k ->
@@ -44,6 +48,8 @@ class Profile(val name: String, ctx: Context) {
         num("dz", deadzone, parent?.deadzone); num("speed", speed, parent?.speed)
         num("gain", gain, parent?.gain); num("alpha", alpha, parent?.alpha)
         if (vibrate != parent?.vibrate) j.put("vib", vibrate)
+        if (invertLeftY != parent?.invertLeftY) j.put("invL2", invertLeftY)
+        if (invertRightY != parent?.invertRightY) j.put("invR2", invertRightY)
         val b = JSONObject()
         binds.filter { (k, v) -> !v.same(parent?.binds?.get(k)) }.forEach { (k, v) ->
             b.put(k, JSONObject().put("x", v.x.toDouble()).put("y", v.y.toDouble()).put("r", v.r.toDouble()))
