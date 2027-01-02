@@ -8,6 +8,7 @@ import kotlin.concurrent.thread
 import android.os.VibrationEffect
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
 import android.widget.*
@@ -34,7 +35,12 @@ class MapperService : AccessibilityService() {
     private val fingers = HashMap<String, Finger>()
     private var busy = false
     private var calibrating = false
-    private var noise = 0f
+    private val samples = ArrayList<FloatArray>()
+    private var rawL = PointF()
+    private var rawR = PointF()
+    private var lastStep = 0L
+    private var ticket = 0
+    private var selectDown = false
     private var selected: String? = null
     private var armed = false
     private var wizard = false
@@ -53,6 +59,28 @@ class MapperService : AccessibilityService() {
         (fab?.getChildAt(2) as? Button)?.text = n
     }
 
+    private fun calibrate(): String {
+        if (samples.isEmpty()) return "Нет данных от стиков, настройки не изменены"
+        val mean = FloatArray(4) { i -> samples.map { it[i] }.average().toFloat() }
+        fun noise(a: Int) = samples.maxOf { hypot(it[a] - mean[a], it[a + 1] - mean[a + 1]) }
+        val l = noise(0); val r = noise(2)
+        if (l > 0.15f || r > 0.15f || mean.any { abs(it) > 0.25f }) return "Стик двигался, настройки не изменены"
+        profile.lx = mean[0]; profile.ly = mean[1]; profile.rx = mean[2]; profile.ry = mean[3]
+        profile.deadzone = (l + 0.05f).coerceIn(0.06f, 0.3f); profile.deadR = (r + 0.05f).coerceIn(0.06f, 0.3f)
+        return "Калибровка выполнена. Нажмите «Сохранить»"
+    }
+
+    // Hidden, collapsed and position survive restarts.
+    private fun applyPanel() {
+        val bar = fab ?: return
+        val small = state.getBoolean("collapsed", false)
+        bar.visibility = if (editor != null || state.getBoolean("hidden", false)) View.GONE else View.VISIBLE
+        for (i in 1 until bar.childCount) bar.getChildAt(i).visibility = if (small) View.GONE else View.VISIBLE
+        (bar.getChildAt(0) as Button).text = if (small) "🎮" else "🎮 ⠿"
+    }
+
+    private fun panelState(key: String, value: Boolean) { state.edit().putBoolean(key, value).apply(); applyPanel() }
+
     private fun addPanel() {
         val bar = LinearLayout(this).apply { setBackgroundColor(0xF0000000.toInt()) }
         val lp = params(-2, -2).apply { gravity = Gravity.TOP or Gravity.START; x = state.getInt("x", 40); y = state.getInt("y", 0) }
@@ -67,12 +95,13 @@ class MapperService : AccessibilityService() {
             size = (size + d).coerceIn(9f, 20f); state.edit().putFloat("size", size).apply()
             for (i in 0 until bar.childCount) (bar.getChildAt(i) as Button).textSize = size
         }
-        val handle = item("🎮 ⠿") { for (i in 1 until bar.childCount) bar.getChildAt(i).visibility = View.VISIBLE }
+        val handle = item("🎮 ⠿") { panelState("collapsed", false) }
         var sx = 0f; var sy = 0f; var moved = false
         handle.setOnTouchListener { v, e ->
             if (e.action == MotionEvent.ACTION_DOWN) { sx = e.rawX - lp.x; sy = e.rawY - lp.y; moved = false }
             if (e.action == MotionEvent.ACTION_MOVE && hypot(e.rawX - sx - lp.x, e.rawY - sy - lp.y) > 12) moved = true
-            if (moved) { lp.x = (e.rawX - sx).toInt(); lp.y = (e.rawY - sy).toInt(); wm.updateViewLayout(bar, lp) }
+            if (moved) { val m = resources.displayMetrics
+                lp.x = (e.rawX - sx).toInt().coerceIn(0, max(0, m.widthPixels - bar.width)); lp.y = (e.rawY - sy).toInt().coerceIn(0, max(0, m.heightPixels - bar.height)); wm.updateViewLayout(bar, lp) }
             if (e.action == MotionEvent.ACTION_UP) {
                 if (moved) state.edit().putInt("x", lp.x).putInt("y", lp.y).apply() else v.performClick()
             }
@@ -99,10 +128,12 @@ class MapperService : AccessibilityService() {
         item("A+") { resize(1f) }
         item("◐") { bar.alpha = if (bar.alpha > 0.5f) bar.alpha - 0.25f else 1f; state.edit().putFloat("baralpha", bar.alpha).apply() }
         item("⚙") { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        item("▲") { for (i in 1 until bar.childCount) bar.getChildAt(i).visibility = View.GONE }
+        item("▲") { panelState("collapsed", true) }
+        item("✕") { panelState("hidden", true) }
         fab = bar
         bar.alpha = state.getFloat("baralpha", 1f)
         wm.addView(bar, lp)
+        applyPanel()
         bar.translationY = -100f; bar.animate().translationY(0f).setDuration(250)
     }
 
@@ -129,15 +160,20 @@ class MapperService : AccessibilityService() {
             return
         }
         if (editor != null || packageManager.getLaunchIntentForPackage(p) == null || (p == pkg && !inApp)) return
-        pkg = p; inApp = false
+        if (!inApp && !e.isFullScreen && !state.contains("app:$p")) return
+        pkg = p; inApp = false; applyPanel()
         load(state.getString("app:$p", null) ?: "Общий")
         (fab?.getChildAt(2) as? Button)?.text = profile.name
     }
 
-    private fun release() { keys.clear(); axes.clear(); taps.clear(); ls = PointF(); rs = PointF(); kick() }
+    private fun release() { keys.clear(); axes.clear(); taps.clear(); rawL = PointF(); rawR = PointF(); ls = PointF(); rs = PointF(); kick() }
 
     override fun onKeyEvent(e: KeyEvent): Boolean {
         if (!e.isFromSource(InputDevice.SOURCE_GAMEPAD)) return false
+        if (name == "SELECT") selectDown = e.action == KeyEvent.ACTION_DOWN
+        if (name == "START" && selectDown && e.action == KeyEvent.ACTION_DOWN && editor == null) {
+            panelState("hidden", !state.getBoolean("hidden", false)); return true
+        }
         if (inApp || !enabled && editor == null) return false
         val n = KeyEvent.keyCodeToString(e.keyCode).removePrefix("KEYCODE_").removePrefix("BUTTON_").removePrefix("DPAD_")
         val name = if (e.keyCode == 0) "SCAN${e.scanCode}" else when (n) { "L2" -> "LT"; "R2" -> "RT"; "THUMBL" -> "L3"; "THUMBR" -> "R3"; else -> n }
@@ -162,7 +198,7 @@ class MapperService : AccessibilityService() {
             (z == null || z.min >= 0f)
         val r = if (rx) PointF(a(MotionEvent.AXIS_RX), a(MotionEvent.AXIS_RY))
             else PointF(a(MotionEvent.AXIS_Z), a(MotionEvent.AXIS_RZ))
-        if (calibrating) { noise = maxOf(noise, hypot(l.x, l.y), hypot(r.x, r.y)); return }
+        if (calibrating) { samples.add(floatArrayOf(l.x, l.y, r.x, r.y)); return }
         fun t(i: Int) = d.getMotionRange(i)?.let { if (it.range > 0) (a(i) - it.min) / it.range else 0f } ?: 0f
         val now = HashSet<String>()
         if (maxOf(t(MotionEvent.AXIS_LTRIGGER), t(MotionEvent.AXIS_BRAKE), if (rx) t(MotionEvent.AXIS_Z) else 0f) > 0.3f) now.add("LT")
@@ -170,23 +206,13 @@ class MapperService : AccessibilityService() {
         val hx = a(MotionEvent.AXIS_HAT_X); val hy = a(MotionEvent.AXIS_HAT_Y)
         if (hx < -0.5f) now.add("LEFT"); if (hx > 0.5f) now.add("RIGHT")
         if (hy < -0.5f) now.add("UP"); if (hy > 0.5f) now.add("DOWN")
-        ls = dead(l); rs = dead(r)
-        if (profile.invertLeftY) ls.y = -ls.y
-        if (profile.invertRightY) rs.y = -rs.y
+        rawL = l; rawR = r
         if (editor != null) {
             now.forEach { add(it) }
-            if (ls.length() > 0.5f) add("LS"); if (rs.length() > 0.5f) add("RS")
+            if (l.length() > 0.5f) add("LS"); if (r.length() > 0.5f) add("RS")
             return
         }
         taps.addAll(now - axes); axes.clear(); axes.addAll(now); kick()
-    }
-
-    // Radial deadzone, rescaled so movement starts from zero.
-    private fun dead(p: PointF): PointF {
-        val m = p.length(); val d = profile.deadzone
-        if (m <= d) return PointF()
-        val k = min(1f, (m - d) / (1f - d)) / m
-        return PointF(p.x * k, p.y * k)
     }
 
     private fun kick() { if (!busy) step() }
@@ -194,13 +220,22 @@ class MapperService : AccessibilityService() {
     // All fingers go into one gesture: a new dispatch would cancel separate ones.
     private fun step() {
         val want = LinkedHashMap<String, PointF>()
+        val time = SystemClock.uptimeMillis()
+        val dt = (time - lastStep).coerceIn(8L, 50L).toFloat()
+        lastStep = time
+        fun filter(cur: PointF, raw: PointF, cx: Float, cy: Float, dz: Float, s: Float, invert: Boolean): PointF {
+            val t = Stick.shape(raw.x, raw.y, cx, cy, dz)
+            return PointF(Stick.smooth(cur.x, t[0], dt, s), Stick.smooth(cur.y, if (invert) -t[1] else t[1], dt, s))
+        }
+        ls = filter(ls, rawL, profile.lx, profile.ly, profile.deadzone, profile.smoothL, profile.invertLeftY)
+        rs = filter(rs, rawR, profile.rx, profile.ry, profile.deadR, profile.smoothR, profile.invertRightY)
         if (editor == null) {
             (keys + axes + taps).forEach { n -> profile.binds[n]?.let { want[n] = PointF(it.x, it.y) } }
             profile.binds["LS"]?.let { b -> if (ls.length() > 0) want["LS"] = PointF(b.x + (ls.x * profile.gain).coerceIn(-1f, 1f) * b.r, b.y + (ls.y * profile.gain).coerceIn(-1f, 1f) * b.r) }
             val b = profile.binds["RS"]
             if (b != null && rs.length() > 0) {
                 val c = camera
-                val next = if (c == null) PointF(b.x, b.y) else PointF(c.x + rs.x * rs.length() * profile.speed * 0.55f, c.y + rs.y * rs.length() * profile.speed * 0.55f)
+                val next = if (c == null) PointF(b.x, b.y) else PointF(c.x + rs.x * rs.length() * profile.speed * dt / 30f, c.y + rs.y * rs.length() * profile.speed * dt / 30f)
                 if (hypot(next.x - b.x, next.y - b.y) <= b.r * 2) { camera = next; want["RS"] = next } else camera = null
             } else camera = null
         }
@@ -223,9 +258,12 @@ class MapperService : AccessibilityService() {
         }
         fingers.clear(); fingers.putAll(next)
         if (count == 0) { busy = false; return }
+        val id = ++ticket
+        main.postDelayed({ if (id == ticket && busy) { busy = false; fingers.clear(); camera = null; step() } }, 500)
         busy = dispatchGesture(gesture.build(), object : GestureResultCallback() {
-            override fun onCompleted(g: GestureDescription) = step()
+            override fun onCompleted(g: GestureDescription) { if (id == ticket) step() }
             override fun onCancelled(g: GestureDescription) {
+                if (id != ticket) return
                 fingers.clear(); camera = null; main.postDelayed({ step() }, 50)
             }
         }, main)
@@ -304,9 +342,9 @@ class MapperService : AccessibilityService() {
             root.addView(panel, FrameLayout.LayoutParams(-2, -2))
             return panel
         }
-        fun show() { info.text = "%s\nЗона %.2f · камера %.0f · стик %.1f · вибро %s\nИнверсия Y: левый %s, правый %s".format(
+        fun show() { info.text = "%s\nЗона %.2f · камера %.0f · стик %.1f · вибро %s\nИнверсия Y: левый %s, правый %s\nЗона R %.2f · плавность %.1f / %.1f".format(
             profile.name, profile.deadzone, profile.speed, profile.gain, if (profile.vibrate) "вкл" else "выкл",
-            if (profile.invertLeftY) "да" else "нет", if (profile.invertRightY) "да" else "нет") }
+            if (profile.invertLeftY) "да" else "нет", if (profile.invertRightY) "да" else "нет", profile.deadR, profile.smoothL, profile.smoothR) }
         fun change(act: () -> Unit): () -> Unit = { act(); show() }
         fun bind() = selected?.let { profile.binds[it] }
         floating("main", "Редактор", 60f, listOf(
@@ -331,9 +369,15 @@ class MapperService : AccessibilityService() {
             "Левый Y" to change { profile.invertLeftY = !profile.invertLeftY },
             "Правый Y" to change { profile.invertRightY = !profile.invertRightY },
             "Мастер Evo Redux" to { closeEditor(); evoWizard() },
+            "Зона R −" to change { profile.deadR = max(0.05f, profile.deadR - 0.02f) },
+            "Зона R +" to change { profile.deadR = min(0.5f, profile.deadR + 0.02f) },
+            "Плавность L −" to change { profile.smoothL = max(0f, profile.smoothL - 0.1f) },
+            "Плавность L +" to change { profile.smoothL = min(1f, profile.smoothL + 0.1f) },
+            "Плавность R −" to change { profile.smoothR = max(0f, profile.smoothR - 0.1f) },
+            "Плавность R +" to change { profile.smoothR = min(1f, profile.smoothR + 0.1f) },
             "Калибровка" to {
-                calibrating = true; noise = 0f; info.text = "Отпустите стики и слегка коснитесь их (3 с)"
-                main.postDelayed({ calibrating = false; profile.deadzone = (noise + 0.05f).coerceIn(0.08f, 0.4f); show() }, 3000)
+                calibrating = true; samples.clear(); info.text = "Не трогайте стики, лишь слегка постучите по ним (3 с)"
+                main.postDelayed({ calibrating = false; info.text = calibrate() }, 3000)
                 Unit
             }
         ))
@@ -425,7 +469,7 @@ class MapperService : AccessibilityService() {
 
     private fun closeEditor() {
         editor?.let { wm.removeView(it) }
-        editor = null; calibrating = false; wizard = false; fab?.visibility = View.VISIBLE
+        editor = null; calibrating = false; wizard = false; applyPanel()
         release(); listenSticks()
     }
 

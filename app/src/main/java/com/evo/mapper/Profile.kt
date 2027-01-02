@@ -17,6 +17,8 @@ class Profile(val name: String, ctx: Context) {
     var gain = 1f
     var alpha = 0.6f
     var vibrate = false
+    var deadR = 0.15f; var smoothL = 0.2f; var smoothR = 0.2f
+    var lx = 0f; var ly = 0f; var rx = 0f; var ry = 0f
     var invertLeftY = false
     var invertRightY = false
     val parent: Profile? = if ('/' in name) Profile(name.substringBefore('/'), ctx) else null
@@ -25,12 +27,14 @@ class Profile(val name: String, ctx: Context) {
         parent?.let { p ->
             deadzone = p.deadzone; speed = p.speed; gain = p.gain; alpha = p.alpha; vibrate = p.vibrate
             invertLeftY = p.invertLeftY; invertRightY = p.invertRightY
+            deadR = p.deadR; smoothL = p.smoothL; smoothR = p.smoothR; lx = p.lx; ly = p.ly; rx = p.rx; ry = p.ry
             p.binds.forEach { (k, v) -> binds[k] = v.copy() }
         }
         prefs.getString(name, null)?.let { s ->
             val j = JSONObject(s)
             fun num(k: String, d: Float) = j.optDouble(k, d.toDouble()).toFloat()
             deadzone = num("dz", deadzone); speed = num("speed", speed); gain = num("gain", gain); alpha = num("alpha", alpha)
+            deadR = num("deadR", if (parent == null) deadzone else deadR); smoothL = num("smoothL", smoothL); smoothR = num("smoothR", smoothR); lx = num("lx", lx); ly = num("ly", ly); rx = num("rx", rx); ry = num("ry", ry)
             vibrate = j.optBoolean("vib", vibrate)
             invertLeftY = j.optBoolean("invL2", invertLeftY); invertRightY = j.optBoolean("invR2", invertRightY)
             j.optJSONArray("del")?.let { a -> for (i in 0 until a.length()) binds.remove(a.getString(i)) }
@@ -47,6 +51,7 @@ class Profile(val name: String, ctx: Context) {
         fun num(k: String, v: Float, base: Float?) { if (v != base) j.put(k, v.toDouble()) }
         num("dz", deadzone, parent?.deadzone); num("speed", speed, parent?.speed)
         num("gain", gain, parent?.gain); num("alpha", alpha, parent?.alpha)
+        num("deadR", deadR, parent?.deadR); num("smoothL", smoothL, parent?.smoothL); num("smoothR", smoothR, parent?.smoothR); num("lx", lx, parent?.lx); num("ly", ly, parent?.ly); num("rx", rx, parent?.rx); num("ry", ry, parent?.ry)
         if (vibrate != parent?.vibrate) j.put("vib", vibrate)
         if (invertLeftY != parent?.invertLeftY) j.put("invL2", invertLeftY)
         if (invertRightY != parent?.invertRightY) j.put("invR2", invertRightY)

@@ -31,6 +31,10 @@ class MainActivity : Activity() {
         val name = EditText(this).apply { hint = "Имя нового профиля"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY) }
         root.addView(status)
         button("Включить службу управления") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        button("Вернуть плавающую панель") {
+            getSharedPreferences("state", MODE_PRIVATE).edit().putBoolean("hidden", false).putBoolean("collapsed", false).apply()
+            toast("Панель появится при возврате в игру")
+        }
         button("Проверить вибрацию") {
             val v = pad?.vibratorManager
             if (v == null || v.vibratorIds.isEmpty()) toast("Вибрация недоступна")
