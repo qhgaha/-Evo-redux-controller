@@ -39,10 +39,22 @@ class MainActivity : Activity() {
         root.addView(list); root.addView(name)
         button("Создать профиль") {
             val n = name.text.toString().trim()
-            if (n.isEmpty() || profiles.contains(n)) toast("Введите новое имя")
+            if (n.isEmpty() || '/' in n || profiles.contains(n)) toast("Введите новое имя")
             else { Profile(n, this).save(); refresh() }
         }
-        button("Удалить профиль") { list.selectedItem?.let { profiles.edit().remove(it.toString()).apply(); refresh() } }
+        button("Создать дочерний от выбранного") {
+            val n = name.text.toString().trim()
+            val base = list.selectedItem?.toString()?.substringBefore('/')
+            if (base == null || n.isEmpty() || '/' in n || profiles.contains("$base/$n")) toast("Выберите профиль и новое имя")
+            else { Profile("$base/$n", this).save(); refresh() }
+        }
+        button("Удалить профиль") {
+            list.selectedItem?.toString()?.let { s ->
+                val edit = profiles.edit().remove(s)
+                profiles.all.keys.filter { it.startsWith("$s/") }.forEach { edit.remove(it) }
+                edit.apply(); refresh()
+            }
+        }
         button("Экспорт") { pick(Intent.ACTION_CREATE_DOCUMENT, 1) }
         button("Импорт") { pick(Intent.ACTION_OPEN_DOCUMENT, 2) }
         setContentView(ScrollView(this).apply { setBackgroundColor(Color.BLACK); addView(root) })
@@ -108,9 +120,7 @@ class MainActivity : Activity() {
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
         if (!e.isFromSource(InputDevice.SOURCE_JOYSTICK)) return super.dispatchGenericMotionEvent(e)
         pad = e.device
-        axes = listOf(MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
-            MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_GAS,
-            MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y)
+        axes = e.device.motionRanges.map { it.axis }.distinct()
             .joinToString("\n") { "${MotionEvent.axisToString(it)}: %.2f".format(e.getAxisValue(it)) }
         show(); return true
     }
