@@ -17,6 +17,7 @@ class MainActivity : Activity() {
     private val profiles by lazy { getSharedPreferences("profiles", MODE_PRIVATE) }
     private val pressed = LinkedHashSet<String>()
     private var axes = ""
+    private val picture by lazy { PadView(this) }
     private var pad: InputDevice? = null
 
     override fun onCreate(b: Bundle?) {
@@ -29,7 +30,14 @@ class MainActivity : Activity() {
         status = TextView(this).apply { textSize = 16f; setTextColor(Color.WHITE) }
         list = Spinner(this)
         val name = EditText(this).apply { hint = "Имя нового профиля"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY) }
+        root.addView(picture, LinearLayout.LayoutParams(-1, (resources.displayMetrics.widthPixels - 80) * 6 / 10))
         root.addView(status)
+        list.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                picture.assigned = Profile(list.selectedItem.toString(), this@MainActivity).binds.keys; picture.invalidate()
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
         button("Включить службу управления") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         button("Вернуть плавающую панель") {
             getSharedPreferences("state", MODE_PRIVATE).edit().putBoolean("hidden", false).putBoolean("collapsed", false).apply()
@@ -100,6 +108,9 @@ class MainActivity : Activity() {
         val d = pad ?: InputDevice.getDeviceIds().toList().mapNotNull { InputDevice.getDevice(it) }
             .firstOrNull { it.supportsSource(InputDevice.SOURCE_GAMEPAD) }.also { pad = it }
         if (d == null) { status.text = "Геймпад не найден. Подключите и нажмите кнопку."; return }
+        picture.held = pressed.map { it.removePrefix("BUTTON_").removePrefix("DPAD_").replace("L1", "LB").replace("R1", "RB")
+            .replace("L2", "LT").replace("R2", "RT").replace("THUMBL", "L3").replace("THUMBR", "R3") }.toSet()
+        picture.invalidate()
         val usb = getSystemService(UsbManager::class.java).deviceList.values
             .any { it.vendorId == d.vendorId && it.productId == d.productId }
         val mode = when {
@@ -108,6 +119,7 @@ class MainActivity : Activity() {
             else -> "HID-геймпад"
         }
         status.text = "${d.name}\nVID %04X PID %04X\nПодключение: %s\nРежим (по признакам): %s\nКнопки: %s\n%s"
+            .plus("\nСрывов жестов: ${getSharedPreferences("state", MODE_PRIVATE).getInt("drops", 0)}")
             .format(d.vendorId, d.productId, if (usb) "USB" else "Bluetooth / приёмник", mode, pressed.joinToString(), axes)
     }
 
@@ -124,6 +136,8 @@ class MainActivity : Activity() {
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
         if (!e.isFromSource(InputDevice.SOURCE_JOYSTICK)) return super.dispatchGenericMotionEvent(e)
         pad = e.device
+        picture.stickL = e.getAxisValue(MotionEvent.AXIS_X) to e.getAxisValue(MotionEvent.AXIS_Y)
+        picture.stickR = e.getAxisValue(MotionEvent.AXIS_Z) to e.getAxisValue(MotionEvent.AXIS_RZ)
         axes = e.device.motionRanges.map { it.axis }.distinct()
             .joinToString("\n") { "${MotionEvent.axisToString(it)}: %.2f".format(e.getAxisValue(it)) }
         show(); return true

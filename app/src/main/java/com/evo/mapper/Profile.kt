@@ -46,6 +46,8 @@ class Profile(val name: String, ctx: Context) {
         }
     }
 
+    init { mapOf("L1" to "LB", "R1" to "RB").forEach { (old, new) -> binds.remove(old)?.let { binds[new] = it } } }
+
     fun save() {
         val j = JSONObject()
         fun num(k: String, v: Float, base: Float?) { if (v != base) j.put(k, v.toDouble()) }

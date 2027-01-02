@@ -57,6 +57,53 @@ public final class Detector {
         return out;
     }
 
+    /** 16x16 brightness-independent picture of the icon inside a button; null if it is flat. */
+    public static float[] signature(int[] px, int w, int h, float cx, float cy, float r) {
+        float[] s = new float[256]; float mean = 0, norm = 0;
+        for (int i = 0; i < 256; i++) {
+            int x = Math.max(0, Math.min(w - 1, Math.round(cx + ((i % 16) - 7.5f) / 7.5f * r * 0.7f)));
+            int y = Math.max(0, Math.min(h - 1, Math.round(cy + ((i / 16) - 7.5f) / 7.5f * r * 0.7f)));
+            int p = px[y * w + x];
+            s[i] = ((p >> 16 & 255) + (p >> 8 & 255) + (p & 255)) / 3f; mean += s[i] / 256;
+        }
+        for (int i = 0; i < 256; i++) { s[i] -= mean; norm += s[i] * s[i]; }
+        if (norm < 256 * 100) return null;
+        for (int i = 0; i < 256; i++) s[i] /= (float) Math.sqrt(norm);
+        return s;
+    }
+
+    static float match(int[] px, int w, int h, float[] c, float[] t) {
+        float best = 0;
+        for (int dx = -3; dx <= 3; dx++) for (int dy = -3; dy <= 3; dy++) for (int k = -1; k <= 2; k++) {
+            float[] s = signature(px, w, h, c[0] + dx, c[1] + dy, c[2] * (1 + k * 0.1f));
+            if (s == null) continue;
+            float dot = 0;
+            for (int i = 0; i < 256; i++) dot += s[i] * t[i];
+            best = Math.max(best, dot);
+        }
+        return best;
+    }
+
+    /** Learned icons win; the rest are guessed by position. */
+    public static Map<String, float[]> recognize(int[] px, int w, int h, List<float[]> found, Map<String, float[]> icons) {
+        Map<String, float[]> m = new LinkedHashMap<>();
+        List<float[]> rest = new ArrayList<>(found);
+        while (true) {
+            float best = 0.75f; String name = null; float[] hit = null;
+            for (Map.Entry<String, float[]> e : icons.entrySet()) {
+                if (m.containsKey(e.getKey())) continue;
+                for (float[] c : rest) {
+                    float s = match(px, w, h, c, e.getValue());
+                    if (s > best) { best = s; name = e.getKey(); hit = c; }
+                }
+            }
+            if (hit == null) break;
+            m.put(name, hit); rest.remove(hit);
+        }
+        assign(rest, w, h).forEach(m::putIfAbsent);
+        return m;
+    }
+
     public static Map<String, float[]> assign(List<float[]> found, int w, int h) {
         Map<String, float[]> m = new LinkedHashMap<>();
         List<float[]> right = new ArrayList<>();
