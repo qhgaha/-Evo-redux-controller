@@ -73,7 +73,7 @@ class MapperService : AccessibilityService() {
     // Hidden, collapsed and position survive restarts.
     private fun applyPanel() {
         val bar = fab ?: return
-        val small = state.getBoolean("collapsed", false)
+        val small = state.getBoolean("collapsed", true)
         bar.visibility = if (editor != null || state.getBoolean("hidden", false)) View.GONE else View.VISIBLE
         for (i in 1 until bar.childCount) bar.getChildAt(i).visibility = if (small) View.GONE else View.VISIBLE
         (bar.getChildAt(0) as Button).text = if (small) "🎮" else "🎮 ⠿"
@@ -82,9 +82,9 @@ class MapperService : AccessibilityService() {
     private fun panelState(key: String, value: Boolean) { state.edit().putBoolean(key, value).apply(); applyPanel() }
 
     private fun addPanel() {
-        val bar = LinearLayout(this).apply { setBackgroundColor(0xF0000000.toInt()) }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xF0000000.toInt()) }
         val lp = params(-2, -2).apply { gravity = Gravity.TOP or Gravity.START; x = state.getInt("x", 40); y = state.getInt("y", 0) }
-        var size = state.getFloat("size", 12f)
+        var size = state.getFloat("size", 14f)
         fun item(t: String, act: (Button) -> Unit) = Button(this).apply {
             text = t; textSize = size; setTextColor(0xFFFF3B3B.toInt()); background = null
             minWidth = 0; minimumWidth = 0; isAllCaps = false
@@ -112,24 +112,24 @@ class MapperService : AccessibilityService() {
             val names = (profileNames().map { n -> n.substringBefore('/') } + "Общий").distinct().sorted()
             choose(names[(names.indexOf(profile.name.substringBefore('/')) + 1) % names.size])
         }
-        item("✎") { openEditor() }
+        item("✎ Настроить кнопки") { panelState("collapsed", true); openEditor() }
         item("Вариант ▸") {
             val root = profile.name.substringBefore('/')
             val list = listOf(root) + profileNames().filter { n -> n.startsWith("$root/") }.sorted()
             choose(list[(list.indexOf(profile.name) + 1) % list.size])
         }
-        item("+Вариант") {
+        item("Новый вариант") {
             val root = profile.name.substringBefore('/')
             var i = 1
             while ("$root/Вариант $i" in profileNames()) i++
             Profile("$root/Вариант $i", this).save(); choose("$root/Вариант $i")
         }
-        item("A−") { resize(-1f) }
-        item("A+") { resize(1f) }
-        item("◐") { bar.alpha = if (bar.alpha > 0.5f) bar.alpha - 0.25f else 1f; state.edit().putFloat("baralpha", bar.alpha).apply() }
-        item("⚙") { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-        item("▲") { panelState("collapsed", true) }
-        item("✕") { panelState("hidden", true) }
+        item("Меньше") { resize(-1f) }
+        item("Больше") { resize(1f) }
+        item("Прозрачность") { bar.alpha = if (bar.alpha > 0.5f) bar.alpha - 0.25f else 1f; state.edit().putFloat("baralpha", bar.alpha).apply() }
+        item("Приложение") { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        item("Свернуть") { panelState("collapsed", true) }
+        item("Скрыть (SELECT+START)") { panelState("hidden", true) }
         fab = bar
         bar.alpha = state.getFloat("baralpha", 1f)
         wm.addView(bar, lp)
@@ -170,66 +170,21 @@ class MapperService : AccessibilityService() {
 
     override fun onKeyEvent(e: KeyEvent): Boolean {
         if (!e.isFromSource(InputDevice.SOURCE_GAMEPAD)) return false
-
-        val n = KeyEvent.keyCodeToString(e.keyCode)
-            .removePrefix("KEYCODE_")
-            .removePrefix("BUTTON_")
-            .removePrefix("DPAD_")
-
-        val name = if (e.keyCode == 0) {
-            "SCAN${e.scanCode}"
-        } else {
-            when (n) {
-                "L2" -> "LT"
-                "R2" -> "RT"
-                "THUMBL" -> "L3"
-                "THUMBR" -> "R3"
-                else -> n
-            }
+        if (name == "SELECT") selectDown = e.action == KeyEvent.ACTION_DOWN
+        if (name == "START" && selectDown && e.action == KeyEvent.ACTION_DOWN && editor == null) {
+            panelState("hidden", !state.getBoolean("hidden", false)); return true
         }
-
-        if (name == "SELECT") {
-            selectDown = e.action == KeyEvent.ACTION_DOWN
-        }
-
-        if (name == "START" && selectDown &&
-            e.action == KeyEvent.ACTION_DOWN && editor == null
-        ) {
-            panelState("hidden", !state.getBoolean("hidden", false))
-            return true
-        }
-
         if (inApp || !enabled && editor == null) return false
-
-        if (editor != null) {
-            if (e.action == KeyEvent.ACTION_DOWN) add(name)
-            return true
-        }
-
-        if (e.action == KeyEvent.ACTION_UP) {
-            val had = keys.remove(name)
-            kick()
-            return had
-        }
-
+        val n = KeyEvent.keyCodeToString(e.keyCode).removePrefix("KEYCODE_").removePrefix("BUTTON_").removePrefix("DPAD_")
+        val name = if (e.keyCode == 0) "SCAN${e.scanCode}" else when (n) { "L2" -> "LT"; "R2" -> "RT"; "THUMBL" -> "L3"; "THUMBR" -> "R3"; else -> n }
+        if (editor != null) { if (e.action == KeyEvent.ACTION_DOWN) add(name); return true }
+        if (e.action == KeyEvent.ACTION_UP) { val had = keys.remove(name); kick(); return had }
         if (name !in profile.binds) return false
-
         if (keys.add(name)) {
-            taps.add(name)
-            kick()
-
-            if (profile.vibrate) {
-                e.device?.vibratorManager?.defaultVibrator
-                    ?.takeIf { it.hasVibrator() }
-                    ?.vibrate(
-                        VibrationEffect.createOneShot(
-                            25,
-                            VibrationEffect.DEFAULT_AMPLITUDE
-                        )
-                    )
-            }
+            taps.add(name); kick()
+            if (profile.vibrate) e.device?.vibratorManager?.defaultVibrator?.takeIf { it.hasVibrator() }
+                ?.vibrate(VibrationEffect.createOneShot(25, VibrationEffect.DEFAULT_AMPLITUDE))
         }
-
         return true
     }
 
@@ -279,9 +234,20 @@ class MapperService : AccessibilityService() {
             profile.binds["LS"]?.let { b -> if (ls.length() > 0) want["LS"] = PointF(b.x + (ls.x * profile.gain).coerceIn(-1f, 1f) * b.r, b.y + (ls.y * profile.gain).coerceIn(-1f, 1f) * b.r) }
             val b = profile.binds["RS"]
             if (b != null && rs.length() > 0) {
+                val m = resources.displayMetrics
+                val left = min(b.x, max(m.widthPixels * 0.45f, b.x - m.widthPixels * 0.18f))
+                val right = min(m.widthPixels - 5f, b.x + m.widthPixels * 0.18f)
+                val top = max(5f, b.y - m.heightPixels * 0.28f)
+                val bottom = min(m.heightPixels - 5f, b.y + m.heightPixels * 0.28f)
                 val c = camera
-                val next = if (c == null) PointF(b.x, b.y) else PointF(c.x + rs.x * rs.length() * profile.speed * dt / 30f, c.y + rs.y * rs.length() * profile.speed * dt / 30f)
-                if (hypot(next.x - b.x, next.y - b.y) <= b.r * 2) { camera = next; want["RS"] = next } else camera = null
+                val len = rs.length()
+                // A new swipe starts on the side opposite to the movement, so it lasts as long as possible.
+                val next = if (c == null) PointF(
+                    (b.x - rs.x / len * (right - left) * 0.45f).coerceIn(min(left, right), right),
+                    (b.y - rs.y / len * (bottom - top) * 0.45f).coerceIn(min(top, bottom), bottom))
+                else PointF(c.x + rs.x * len * profile.speed * dt / 30f, c.y + rs.y * len * profile.speed * dt / 30f)
+                if (c == null || next.x in left..right && next.y in top..bottom) { camera = next; want["RS"] = next }
+                else camera = null
             } else camera = null
         }
         taps.clear()
